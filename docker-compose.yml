@@ -1,0 +1,45 @@
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg18
+    environment:
+      POSTGRES_USER: commonplace
+      POSTGRES_PASSWORD: commonplace
+      POSTGRES_DB: commonplace
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U commonplace -d commonplace"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  moto:
+    image: motoserver/moto:5.2.6
+    ports:
+      - "5050:5000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/moto-api/')"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  moto-init:
+    image: amazon/aws-cli:2.43.2
+    depends_on:
+      moto:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: eu-central-1
+      AWS_ENDPOINT_URL: http://moto:5000
+    volumes:
+      - ./docker/moto/init.sh:/init.sh:ro
+    entrypoint: ["sh", "/init.sh"]
+    init: true
+    # The container stays up after creating the resources, so that `docker compose up --wait` waits for this check.
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 15

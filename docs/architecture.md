@@ -35,6 +35,16 @@ flowchart LR
 - The queue-based design should allow moving to Kinesis, Kafka or Kubernetes without rewriting business logic. The
   choice of SQS is justified in an ADR comparing SQS, Kinesis and Kafka; Kinesis and Kafka are not deployed.
 
+## API and workers
+
+- The API is a FastAPI application. It runs in one Lambda behind an API Gateway HTTP API, wrapped by Mangum, so the
+  same app runs locally under uvicorn.
+- Each worker is a plain Lambda handler with an SQS event source mapping. It reports failed messages with partial batch
+  responses, so only they are retried.
+- Scheduled jobs (YouTube and Todoist fetch, daily note, sweeper) are plain Lambda handlers triggered by EventBridge
+  Scheduler.
+- Handlers only parse the input and call the business logic, which does not import Lambda, SQS or FastAPI (NFR3).
+
 ## Sources
 
 - **iOS Shortcut:** share in any app → optional comment → `POST /resources` with the user's API key.
@@ -83,11 +93,43 @@ flowchart LR
 - Observability: structured logs, basic CloudWatch metrics, budget alerts.
 - Later: one component in Go.
 
+## Repository layout
+
+```
+src/commonplace/
+  shared/       event schemas, resource model and statuses, settings, database connection
+  api/          FastAPI app, its Lambda handler and its queries
+  fetch/        fetch worker: handler and one fetcher per source
+  summarize/    summarize worker: handler and LLM calls
+  sync/         evening YouTube and Todoist fetch
+  daily_note/   daily note job
+  sweeper/      job that sets status `failed` on resources stuck in a step
+  mcp_server/   MCP server tools
+tests/          integration tests against the docker compose environment
+infra/          Terraform
+docker/         init script for Moto in the docker compose environment
+docs/
+```
+
+Each package under `src/commonplace/` except `shared/` is one service, deployed as its own Lambda. A service keeps
+its logic, queries and SQS or S3 calls in its own package and imports only from `shared/`, never from another service.
+Services communicate only through events on SQS and the shared database. A package is created by the first change that
+puts code in it.
+
+Unit tests sit next to the code they test, as `test_<module>.py` in the same package, and use no network, database
+or Docker.
+
+## Local environment
+
+`docker compose up` starts:
+
+- PostgreSQL 18 from the pgvector image, at `localhost:5432`; the `vector` extension is created later, with RAG;
+- Moto in server mode for SQS and S3, at `http://localhost:5050`, with the `commonplace-fetch` queue, its
+  `commonplace-fetch-dlq` DLQ (`maxReceiveCount = 3`) and the `commonplace-local` bucket created at start. Moto is
+  used instead of LocalStack, which needs an account and an auth token since 2026.
+
 ## Open decisions
 
-- How the API and the workers run (Lambda behind which entry point) and which framework the API uses.
 - Event schema fields and the database schema.
-- Code and repository layout.
-- Which services the docker compose environment runs.
 - Whether Cognito meets what the MCP specification expects from an OAuth authorization server.
 - Which timezone defines "the given day".
